@@ -4,13 +4,14 @@ import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandMap;
 import org.bukkit.command.CommandSender;
-import org.bukkit.command.PluginCommand;
+import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.server.ServerCommandEvent;
+import org.bukkit.permissions.PermissionAttachmentInfo;
 
 import java.util.Locale;
 import java.util.logging.Level;
@@ -26,11 +27,14 @@ public final class BanListener implements Listener {
 
     private static final Pattern IP = Pattern.compile("^\\d{1,3}(\\.\\d{1,3}){3}$");
     private static final Pattern FLAG = Pattern.compile("^-[A-Za-z]{1,2}$");
-    /** Komut haritasina erisilemezse kullanilan yedek yetki dugumleri. */
+    /** Bir ban/unban yetkisi: "essentials.ban", "cmi.command.unban", "libertybans.ban.do..." */
+    private static final Pattern BAN_NODE = Pattern.compile("(^|\\.)(un|temp|ip)?ban(ip|_use)?(\\.|$)|(^|\\.)pardon(\\.|$)");
+    /** Komut haritasina erisilemezse ya da komut yetkisini bildirmiyorsa bakilan yetki dugumleri. */
     private static final String[] FALLBACK_PERMS = {
             "bukkit.command.ban.player", "bukkit.command.unban.player", "minecraft.command.ban",
             "minecraft.command.pardon", "litebans.ban", "litebans.unban", "advancedban.ban_use",
-            "essentials.ban", "essentials.unban", "banmanager.command.ban", "banmanager.command.unban"
+            "essentials.ban", "essentials.unban", "banmanager.command.ban", "banmanager.command.unban",
+            "roseac.ban", "cmi.command.ban", "cmi.command.unban"
     };
 
     private final Iade plugin;
@@ -68,14 +72,17 @@ public final class BanListener implements Listener {
         /** Gecici ban komutu mu? durationToken: komuttaki sure yazisi (ornegin "7d"), yoksa bos. */
         final boolean temp;
         final String durationToken;
+        /** Iki kelimelik komut ("roseac ban"): ilk kelimenin yetkisi ban yetkisi degildir. */
+        final boolean sub;
 
-        Parsed(boolean ban, String label, String target, String reason, boolean temp, String durationToken) {
+        Parsed(boolean ban, String label, String target, String reason, boolean temp, String durationToken, boolean sub) {
             this.ban = ban;
             this.label = label;
             this.target = target;
             this.reason = reason;
             this.temp = temp;
             this.durationToken = durationToken;
+            this.sub = sub;
         }
     }
 
@@ -148,7 +155,7 @@ public final class BanListener implements Listener {
                 reason.append(parts[i]);
             }
         }
-        return new Parsed(ban, label, target, reason.toString(), temp, durationToken);
+        return new Parsed(ban, label, target, reason.toString(), temp, durationToken, consumed == 2);
     }
 
     private void handle(CommandSender sender, String raw) {
@@ -163,6 +170,8 @@ public final class BanListener implements Listener {
 
         // Komut gercekten var mi, kullanan yetkili mi, komut hangi eklentiye ait?
         String owner = null;
+        // trusted: ban sistemi dogrulayamasa bile bu kisinin komutuna guvenilir mi?
+        boolean trusted = true;
         CommandMap map = commandMap();
         if (map != null) {
             Command cmd = map.getCommand(pc.label);
@@ -172,18 +181,39 @@ public final class BanListener implements Listener {
             if (sender instanceof Player && !cmd.testPermissionSilent(sender)) {
                 return; // yetkisiz kullanici
             }
-            if (cmd instanceof PluginCommand) {
-                owner = ((PluginCommand) cmd).getPlugin().getName();
+            // PluginCommand da bu arayuzdendir; RoseAC gibi komutunu elle kaydeden eklentiler yalnizca bunu uygular
+            if (cmd instanceof PluginIdentifiableCommand) {
+                owner = ((PluginIdentifiableCommand) cmd).getPlugin().getName();
+            }
+            // Yetkisini kendi icinde denetleyen komutlar herkese acik gorunur; siradan oyuncunun yazdigi
+            // "/ban" bu yuzden ban sayilmamali
+            if (sender instanceof Player && (pc.sub || Text.isBlank(cmd.getPermission()))) {
+                trusted = mayBan(sender, owner);
             }
         } else if (sender instanceof Player && !hasFallbackPermission(sender)) {
             return;
         }
 
         if (pc.ban) {
-            plugin.getBanService().onBanCommand(pc.target, pc.reason, owner, sender.getName(), pc.temp, pc.durationToken);
+            plugin.getBanService().onBanCommand(pc.target, pc.reason, owner, sender.getName(), pc.temp, pc.durationToken, trusted);
         } else {
-            plugin.getBanService().onUnbanCommand(pc.target, owner);
+            plugin.getBanService().onUnbanCommand(pc.target, owner, trusted);
         }
+    }
+
+    /** Kisinin herhangi bir ban yetkisi var mi (OP, "*", "<eklenti>.*" ya da adinda ban gecen bir yetki). */
+    private boolean mayBan(CommandSender sender, String owner) {
+        if (hasFallbackPermission(sender)) {
+            return true;
+        }
+        String all = owner == null ? "*" : owner.toLowerCase(Locale.ROOT) + ".*";
+        for (PermissionAttachmentInfo i : sender.getEffectivePermissions()) {
+            String node = i.getPermission().toLowerCase(Locale.ROOT);
+            if (i.getValue() && (node.equals("*") || node.equals(all) || BAN_NODE.matcher(node).find())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean hasFallbackPermission(CommandSender sender) {

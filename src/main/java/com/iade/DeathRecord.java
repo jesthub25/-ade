@@ -33,7 +33,7 @@ public final class DeathRecord {
     public volatile String reason;
     public volatile boolean banned;
     public volatile long banTimestamp;
-    /** Banin kaynagi: Vanilla, LiteBans, AdvancedBan, BanManager (API) veya Komut, Manuel, Giris. */
+    /** Banin kaynagi: Vanilla, RoseAC, LiteBans, AdvancedBan, BanManager (API) veya Komut, Manuel, Giris. */
     public volatile String banSource;
     /** Banlayan yetkili (bilinmiyorsa null). */
     public volatile String banBanner;
@@ -92,6 +92,11 @@ public final class DeathRecord {
      */
     public boolean isLocked(Settings s) {
         return (s.ipKorumasiAktif && s.ipKilitle && sameIp) || (s.ardardaAktif && s.ardardaKilitle && ardarda > 0);
+    }
+
+    /** Gecici banin suresi kendiliginden doldu mu? (kalici ya da suresi bilinmeyen banda false) */
+    public boolean banRanOut(long now) {
+        return banned && banExpiry > 0L && banExpiry <= now;
     }
 
     /** Ban bir ban sisteminin API'si ile dogrulandiysa true (unban taramasi sadece bunlara bakar). */

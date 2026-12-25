@@ -24,7 +24,8 @@ public final class DeathListener implements Listener {
         this.plugin = plugin;
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    /** ignoreCancelled: Paper'da iptal edilen olumde (duello, arena eklentileri) oyuncu esyasini kaybetmez. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onDeath(PlayerDeathEvent event) {
         try {
             handle(event);

@@ -1,6 +1,6 @@
 # Iade
 
-**Sürüm:** 1.2.0 · **Sunucu:** Spigot / Paper / Purpur **1.20.1 ve üzeri** · **Java:** 17+ (sunucunun Java'sı)
+**Sürüm:** 1.3.0 · **Sunucu:** Spigot / Paper / Purpur **1.20.1 ve üzeri** · **Java:** 17+ (sunucunun Java'sı)
 
 Bir oyuncu başka bir oyuncu tarafından öldürülünce envanteri kaydedilir. Katil banlanırsa kurban
 `/olumliste` ile kaydı görür, yetkili `/iadever` ile onaylar, kurban `/iadelerim` ile eşyalarını
@@ -17,7 +17,7 @@ shulker kutusu olarak geri alır.
 mvn clean package
 ```
 
-Çıktı: `target/Iade-1.2.0.jar` (JDK 17 gerekir). Eklenti 1.20.1 API'sine karşı derlenir; yalnızca 1.20.1'den
+Çıktı: `target/Iade-1.3.0.jar` (JDK 17 gerekir). Eklenti 1.20.1 API'sine karşı derlenir; yalnızca 1.20.1'den
 bu yana değişmeden kalan çağrıları kullanır ve InventoryView gibi sürümler arasında uyumsuz sınıflar üzerinde
 metot çağırmaz, bu yüzden 1.20.x ve 1.21.x sunucularında aynı jar çalışır.
 
@@ -46,14 +46,28 @@ metot çağırmaz, bu yüzden 1.20.x ve 1.21.x sunucularında aynı jar çalış
    (`/ban`, `/tempban`, `/banip`), LiteBans, AdvancedBan, BanManager. Kurulu olmayan atlanır.
    EssentialsX banları sunucunun ban listesine yazar; eklenti bu listeyi "EssentialsX" kaynağıyla okur.
    EssentialsX IP banları isme bağlanamaz, onları giriş dinleme yakalar.
-2. **Komut dinleme:** ban ve unban komutları; komutun var olması ve kullananın yetkisi doğrulanır.
-3. **Giriş dinleme:** takip edilen katil girişte "banlı" sonucu alırsa (LibertyBans, CMI, MaxBans dahil herhangi bir sistem) işaretlenir.
-4. **Periyodik tarama:** anti-cheat'lerin arka planda verdiği banları yakalar (varsayılan 60 sn).
-5. **Anlık kontrol:** `/olumliste`, `/iadelerim` ve `/iadever` önce ban durumunu tazeler.
+2. **RoseAC ban veritabanı:** `plugins/RoseAC/yasaklar.db` ya da RoseAC'nin MySQL'i (aşağıya bakın).
+3. **Komut dinleme:** ban ve unban komutları; komutun var olması ve kullananın yetkisi doğrulanır. Yetkisini bildirmeyen
+   komutlarda yazanın gerçekten bir ban yetkisi yoksa komuta güvenilmez.
+4. **Giriş dinleme:** takip edilen katil girişte "banlı" sonucu alırsa (LibertyBans, CMI, MaxBans dahil herhangi bir sistem) işaretlenir.
+5. **Atılma kontrolü:** takip edilen katil sunucudan atılınca 2 saniye sonra bakılır; anti-cheat banı taramayı beklemez.
+6. **Periyodik tarama:** anti-cheat'lerin arka planda verdiği banları yakalar (varsayılan 60 sn).
+7. **Anlık kontrol:** `/olumliste`, `/iadelerim` ve `/iadever` önce ban durumunu tazeler.
 
 **Unban kontrolü:** `/unban`, `/pardon` vb. komutlar ve (API ile doğrulanmış banlar için) arka plan taraması,
 iadesi henüz onaylanmamış kayıtların işaretini geri alır. Onaylanmış iade asla geri alınmaz.
-Bir ban sistemi hata verirse durum "belirsiz" sayılır ve işaret asla geri alınmaz.
+Bir ban sistemi hata verirse durum "belirsiz" sayılır ve işaret asla geri alınmaz. Süresi kendiliğinden dolan
+geçici ban "kaldırılmış" sayılmaz; kurbanın iade hakkı durur.
+
+### RoseAC bağlantısı (1.3.0)
+
+RoseAC kuruluysa kendiliğinden çalışır, ayar gerekmez (`ban-sistemi.roseac`, menüde "RoseAC Ban Bağlantısı").
+
+- Hile kontrolünün kendi banları, `/ban`, ceza menüsü ve Discord botundan verilen banlar ile aflar görülür.
+- Sebep, yetkili, bitiş zamanı alınır; otomatik banda yakalayan kontrol de yazar: `RoseAC (reach)`.
+- SQLite ya da MySQL: hangisi olduğu ve bağlantı bilgisi RoseAC'den alınır. Veritabanı yalnızca okunur.
+- RoseAC'nin `yan-hesap: engelle` ayarıyla kapıdan çevrilen, kendisi banlı olmayan oyuncu banlı sayılmaz.
+- Bağlandıktan sonraki ilk 30 saniyede "ban yok" sonucu kesin sayılmaz (RoseAC kayıtlarını taşıyor olabilir).
 
 ## Yetkili menüsü (`/olumliste liste`)
 

@@ -178,7 +178,8 @@ public final class Menus implements Listener {
             new SettingDef(38, "giris-hatirlatma", "giris-hatirlatma.aktif", Kind.BOOL, Material.BELL, 0, 0, 0),
             new SettingDef(39, "yetkili-bildirimi", "yetkili-bildirimi.aktif", Kind.BOOL, Material.NOTE_BLOCK, 0, 0, 0),
             new SettingDef(40, "gecmis", "gecmis.aktif", Kind.BOOL, Material.WRITABLE_BOOK, 0, 0, 0),
-            new SettingDef(41, "sesler", "sesler.aktif", Kind.BOOL, Material.JUKEBOX, 0, 0, 0)
+            new SettingDef(41, "sesler", "sesler.aktif", Kind.BOOL, Material.JUKEBOX, 0, 0, 0),
+            new SettingDef(42, "roseac", "ban-sistemi.roseac", Kind.BOOL, Material.IRON_SWORD, 0, 0, 0)
     };
 
     /** Kilitli bir kaydi onaylamak isteyen yetkilinin bekleyen dogrulamasi. */
@@ -280,12 +281,18 @@ public final class Menus implements Listener {
     }
 
     private void openDetail(final Player admin, final UUID victim, final DeathRecord rec) {
-        plugin.loadInventoryAsync(rec, new Consumer<String>() {
+        plugin.loadInventoryAsync(rec, new Consumer<Iade.InventoryData>() {
             @Override
-            public void accept(String data) {
-                if (admin.isOnline()) {
-                    openDetailMenu(admin, victim, rec, data);
+            public void accept(Iade.InventoryData read) {
+                if (!admin.isOnline()) {
+                    return;
                 }
+                if (read.failed) {
+                    admin.sendMessage(plugin.getMessages().get("envanter-okunamadi"));
+                    Sounds.play(plugin, admin, Sounds.HATA);
+                    return;
+                }
+                openDetailMenu(admin, victim, rec, read.data);
             }
         });
     }
@@ -785,7 +792,8 @@ public final class Menus implements Listener {
     @EventHandler(priority = EventPriority.HIGH)
     public void onClick(InventoryClickEvent event) {
         Inventory top = event.getInventory();
-        if (top == null || !(top.getHolder() instanceof MenuHolder)) {
+        MenuHolder holder = menuOf(top);
+        if (holder == null) {
             return;
         }
         event.setCancelled(true);
@@ -793,7 +801,6 @@ public final class Menus implements Listener {
             return;
         }
         Player player = (Player) event.getWhoClicked();
-        MenuHolder holder = (MenuHolder) top.getHolder();
         if (!player.getUniqueId().equals(holder.owner)) {
             return;
         }
@@ -822,17 +829,28 @@ public final class Menus implements Listener {
 
     @EventHandler(priority = EventPriority.HIGH)
     public void onDrag(InventoryDragEvent event) {
-        Inventory top = event.getInventory();
-        if (top != null && top.getHolder() instanceof MenuHolder) {
+        if (menuOf(event.getInventory()) != null) {
             event.setCancelled(true);
         }
     }
 
+    /**
+     * Bizim menumuzse sahibi, degilse null. Sandik gibi blok envanterlerinde getHolder() blogun butun icerigini
+     * kopyalar; her tiklamada bunu yapmamak icin once konuma bakilir (menulerin konumu yoktur).
+     */
+    private static MenuHolder menuOf(Inventory inv) {
+        if (inv == null || inv.getLocation() != null) {
+            return null;
+        }
+        InventoryHolder h = inv.getHolder();
+        return h instanceof MenuHolder ? (MenuHolder) h : null;
+    }
+
     @EventHandler
     public void onClose(InventoryCloseEvent event) {
-        Inventory top = event.getInventory();
-        if (top != null && top.getHolder() instanceof MenuHolder) {
-            staffOpen.remove(event.getPlayer().getUniqueId(), top.getHolder());
+        MenuHolder holder = menuOf(event.getInventory());
+        if (holder != null) {
+            staffOpen.remove(event.getPlayer().getUniqueId(), holder);
         }
     }
 
@@ -845,6 +863,9 @@ public final class Menus implements Listener {
     }
 
     private void handleListClick(Player player, MenuHolder holder, int raw) {
+        if (holder.type == Type.ADMIN_LIST && !mayRefund(player)) {
+            return;
+        }
         if (raw == SLOT_CLOSE) {
             closeLater(player);
             return;
@@ -874,7 +895,21 @@ public final class Menus implements Listener {
         }
     }
 
+    /** Menu acikken yetkisi alinan kisi iade onaylayamaz. */
+    private boolean mayRefund(Player player) {
+        if (player.hasPermission(CommandManager.PERM_IADEVER)) {
+            return true;
+        }
+        player.sendMessage(plugin.getMessages().get("no-permission"));
+        Sounds.play(plugin, player, Sounds.HATA);
+        closeLater(player);
+        return false;
+    }
+
     private void handleDetailClick(Player player, MenuHolder holder, int raw) {
+        if (!mayRefund(player)) {
+            return;
+        }
         if (raw == SLOT_APPROVE) {
             approve(player, holder);
         } else if (raw == SLOT_TELEPORT) {
@@ -1350,6 +1385,8 @@ public final class Menus implements Listener {
                 return s.bildirimAktif;
             case "gecmis":
                 return s.gecmisAktif;
+            case "roseac":
+                return s.banRoseAc;
             default:
                 return s.seslerAktif;
         }
@@ -1539,11 +1576,19 @@ public final class Menus implements Listener {
         if (!rec.busy.compareAndSet(false, true)) {
             return; // cift tiklama
         }
-        plugin.loadInventoryAsync(rec, new Consumer<String>() {
+        plugin.loadInventoryAsync(rec, new Consumer<Iade.InventoryData>() {
             @Override
-            public void accept(String data) {
+            public void accept(Iade.InventoryData read) {
                 try {
-                    finishClaim(player, rec, data);
+                    if (read.failed) {
+                        // Okunamayan kayit "alindi" sayilmaz: iade durur, sonra yeniden denenebilir
+                        if (player.isOnline()) {
+                            player.sendMessage(plugin.getMessages().get("iade-hata"));
+                            Sounds.play(plugin, player, Sounds.HATA);
+                        }
+                        return;
+                    }
+                    finishClaim(player, rec, read.data);
                 } catch (Throwable t) {
                     plugin.getLogger().log(Level.WARNING, "Iade verilirken hata", t);
                 } finally {

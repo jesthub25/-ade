@@ -24,6 +24,7 @@ victim-notified: "%prefix%&aHileli ölümünüz için iadeniz onaylandı! /iadel
 iade-esya-yok: "%prefix%&eBu ölüm kaydında iade edilecek eşya bulunmuyor."
 iade-envanter-dolu: "%prefix%&cEnvanterinde yeterli boş yer yok! İade için en az &e%adet% &cboş slot açıp tekrar dene."
 iade-hata: "%prefix%&cİade eşyaları okunamadı. Lütfen bir yetkiliye bildirin."
+envanter-okunamadi: "%prefix%&cKayıtlı envanter veritabanından okunamadı. Birazdan yeniden deneyin."
 
 # --- Işınlanma ---
 teleport-success: "%prefix%&aÖlüm konumuna ışınlandınız."
@@ -424,6 +425,10 @@ ayar-gecmis: "&b&lİade Geçmişi: %deger%"
 ayar-gecmis-lore:
   - "&7Onay, alma ve silme işlemleri"
   - "&7veritabanına kaydedilir."
+ayar-roseac: "&b&lRoseAC Ban Bağlantısı: %deger%"
+ayar-roseac-lore:
+  - "&7Banlar RoseAC'nin kendi ban"
+  - "&7veritabanından da okunur."
 ayar-sesler: "&b&lSesler: %deger%"
 ayar-sesler-lore:
   - "&7Menü ve bildirim seslerini"
