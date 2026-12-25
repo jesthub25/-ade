@@ -16,10 +16,14 @@ jobs:
       - run: mvn -B -ntp -q clean package && ls -la target
       - run: cd roseac && mvn -B -ntp -q clean package -DskipTests
       - run: |
-          mkdir -p jar cikti && cp target/Iade-*.jar jar/ && cp roseac/target/RoseAC-*.jar jar/
+          mkdir -p jar cikti && cp e2e/teslim/Iade-*.jar jar/ && cp roseac/target/RoseAC-*.jar jar/
           mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile=cp.txt
           javac --release 17 -encoding UTF-8 -cp "$(cat cp.txt):$(ls jar/*.jar | tr '\n' ':')" -d cikti e2e/src/deneme/*.java
           cp e2e/plugin.yml cikti/ && (cd cikti && jar cf ../jar/Deneme.jar .)
+      - name: Maven ciktisiyla karsilastir
+        run: |
+          for j in target/Iade-1.3.0.jar e2e/teslim/Iade-1.3.0.jar; do d=$(mktemp -d); (cd $d && unzip -q $OLDPWD/$j); (cd $d && find com -name '*.class' | sort | xargs javap -p -c -constants -s | grep -E 'Method|Field|^[a-z].*[;{]$' | sed -E 's/#[0-9]+(,  [0-9]+)?//; s/^ *[0-9]+: //') > $(basename $(dirname $j)).txt; done
+          wc -l target.txt teslim.txt; diff target.txt teslim.txt && echo "MAVEN ILE AYNI CAGRILAR"
       - uses: actions/upload-artifact@v4
         with: { name: jar, path: jar }
   sunucu:
