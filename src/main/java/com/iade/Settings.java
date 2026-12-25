@@ -46,6 +46,7 @@ public final class Settings {
 
     public final boolean banVanilla;
     public final boolean banEssentialsX;
+    public final boolean banRoseAc;
     public final boolean banLiteBans;
     public final boolean banAdvancedBan;
     public final boolean banBanManager;
@@ -133,6 +134,7 @@ public final class Settings {
 
         this.banVanilla = readBool(c, "ban-sistemi.vanilla", true, warn);
         this.banEssentialsX = readBool(c, "ban-sistemi.essentialsx", true, warn);
+        this.banRoseAc = readBool(c, "ban-sistemi.roseac", true, warn);
         this.banLiteBans = readBool(c, "ban-sistemi.litebans", true, warn);
         this.banAdvancedBan = readBool(c, "ban-sistemi.advancedban", true, warn);
         this.banBanManager = readBool(c, "ban-sistemi.banmanager", true, warn);

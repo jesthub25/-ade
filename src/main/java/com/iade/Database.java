@@ -318,6 +318,7 @@ public final class Database {
                 "UPDATE olumler SET banli = ?, sebep = ?, ban_tarih = ?, ban_kaynak = ?, ban_yetkili = ?,"
                         + " ban_bitis = ?, ban_sure = ? WHERE id = ?");
         try {
+            conn.setAutoCommit(false);
             for (DeathRecord r : records) {
                 ps.setInt(1, r.banned ? 1 : 0);
                 ps.setString(2, r.reason);
@@ -330,8 +331,9 @@ public final class Database {
                 ps.addBatch();
             }
             ps.executeBatch();
+            conn.commit();
         } finally {
-            ps.close();
+            endBatch(ps);
         }
     }
 
@@ -348,6 +350,24 @@ public final class Database {
         }
     }
 
+    /**
+     * Toplu yazmayi kapatir. Toplu isler tek islemde (transaction) yapilir: satir basina ayri yazma beklenmez,
+     * yarida kalirsa hicbiri uygulanmaz.
+     */
+    private void endBatch(PreparedStatement ps) throws SQLException {
+        try {
+            ps.close();
+        } finally {
+            if (!conn.getAutoCommit()) {
+                try {
+                    conn.rollback(); // commit edildiyse yapacak bir sey kalmamistir
+                } finally {
+                    conn.setAutoCommit(true);
+                }
+            }
+        }
+    }
+
     /** Zincirdeki onceki kayitlarin "ard arda" isaretini gunceller. */
     public synchronized void updateArdarda(List<DeathRecord> records) throws SQLException {
         if (records.isEmpty()) {
@@ -355,6 +375,7 @@ public final class Database {
         }
         PreparedStatement ps = conn.prepareStatement("UPDATE olumler SET ardarda = ? WHERE id = ?");
         try {
+            conn.setAutoCommit(false);
             for (DeathRecord r : records) {
                 if (r.id < 0) {
                     continue;
@@ -364,8 +385,9 @@ public final class Database {
                 ps.addBatch();
             }
             ps.executeBatch();
+            conn.commit();
         } finally {
-            ps.close();
+            endBatch(ps);
         }
     }
 
@@ -375,13 +397,15 @@ public final class Database {
         }
         PreparedStatement ps = conn.prepareStatement("DELETE FROM olumler WHERE id = ?");
         try {
+            conn.setAutoCommit(false);
             for (Integer id : ids) {
                 ps.setInt(1, id);
                 ps.addBatch();
             }
             ps.executeBatch();
+            conn.commit();
         } finally {
-            ps.close();
+            endBatch(ps);
         }
     }
 

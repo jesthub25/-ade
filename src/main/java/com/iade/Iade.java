@@ -41,7 +41,7 @@ import java.util.logging.Level;
 
 /**
  * Iade - hilecilere olen oyuncularin envanterini kaydeden ve katil banlaninca
- * yetkili onayiyla iade eden eklenti. Spigot / Paper / Purpur 1.16 - 1.21.
+ * yetkili onayiyla iade eden eklenti. Spigot / Paper / Purpur 1.20.1 ve uzeri.
  */
 public class Iade extends JavaPlugin {
 
@@ -134,6 +134,9 @@ public class Iade extends JavaPlugin {
         }
         if (banExecutor != null) {
             banExecutor.shutdownNow();
+        }
+        if (banService != null) {
+            banService.close();
         }
         if (database != null) {
             database.close();
@@ -347,7 +350,8 @@ public class Iade extends JavaPlugin {
         Settings s = getSettings();
         long now = System.currentTimeMillis();
         List<Integer> ids = new ArrayList<Integer>();
-        for (List<DeathRecord> list : deathStorage.values()) {
+        for (Map.Entry<UUID, List<DeathRecord>> e : deathStorage.entrySet()) {
+            List<DeathRecord> list = e.getValue();
             List<DeathRecord> expired = new ArrayList<DeathRecord>();
             for (DeathRecord r : list) {
                 if (r.expiresAt(s) < now) {
@@ -359,6 +363,10 @@ public class Iade extends JavaPlugin {
                 for (DeathRecord r : expired) {
                     ids.add(r.id);
                 }
+            }
+            // Listeye ekleme de yalnizca DB thread'inde yapilir; bosalan kurban bellekte kalmasin
+            if (list.isEmpty()) {
+                deathStorage.remove(e.getKey(), list);
             }
         }
         if (!ids.isEmpty()) {
@@ -652,13 +660,15 @@ public class Iade extends JavaPlugin {
      * onlyApiSourced: true ise yalnizca ban sistemi API'siyle dogrulanmis kayitlara dokunur.
      */
     public int markUnbanned(String name, UUID uuid, boolean onlyApiSourced) {
+        long now = System.currentTimeMillis();
         List<DeathRecord> changed = new ArrayList<DeathRecord>();
         for (List<DeathRecord> list : deathStorage.values()) {
             for (DeathRecord r : list) {
                 if (!r.banned || !r.isStatus(DeathRecord.BEKLENIYOR) || !matches(r, name, uuid)) {
                     continue;
                 }
-                if (onlyApiSourced && !r.isApiSourced()) {
+                // Kendiliginden dolan gecici ban, banin kaldirilmasi degildir (sorgu surerken dolmus olabilir)
+                if (onlyApiSourced && (!r.isApiSourced() || r.banRanOut(now))) {
                     continue;
                 }
                 r.banned = false;
@@ -770,18 +780,30 @@ public class Iade extends JavaPlugin {
         });
     }
 
-    /** Envanter verisini DB thread'inde okur, sonucu ana thread'de callback'e verir (null olabilir). */
-    public void loadInventoryAsync(final DeathRecord rec, final Consumer<String> callback) {
+    /** Okunan envanter. failed: veritabani okunamadi ("esya yok" ile karistirilmamali). */
+    public static final class InventoryData {
+        public final String data;
+        public final boolean failed;
+
+        InventoryData(String data, boolean failed) {
+            this.data = data;
+            this.failed = failed;
+        }
+    }
+
+    /** Envanter verisini DB thread'inde okur, sonucu ana thread'de callback'e verir. */
+    public void loadInventoryAsync(final DeathRecord rec, final Consumer<InventoryData> callback) {
         runDb(new Runnable() {
             @Override
             public void run() {
-                String data = null;
+                InventoryData read;
                 try {
-                    data = database.loadInventory(rec.id);
+                    read = new InventoryData(database.loadInventory(rec.id), false);
                 } catch (Exception e) {
                     getLogger().log(Level.WARNING, "Envanter okunamadi (id=" + rec.id + ")", e);
+                    read = new InventoryData(null, true);
                 }
-                final String result = data;
+                final InventoryData result = read;
                 runMain(new Runnable() {
                     @Override
                     public void run() {
@@ -883,8 +905,8 @@ public class Iade extends JavaPlugin {
     // ------------------------------------------------------------------------------------
 
     /**
-     * Isimden kurban UUID'si bulur: once cevrimici oyuncular, sonra kayitlardaki isimler,
-     * en son sunucunun bildigi cevrimdisi oyuncular (ag istegi yapmaz).
+     * Isimden kurban UUID'si bulur: once cevrimici oyuncular, sonra kayitlardaki isimler (ag istegi yapmaz).
+     * Sunucunun butun oyuncu dosyalari taranmaz: kaydi olmayanin iadesi de yoktur ve tarama kalabalik sunucuyu dondurur.
      */
     public UUID resolveVictim(String name) {
         if (name == null) {
@@ -901,9 +923,16 @@ public class Iade extends JavaPlugin {
                 }
             }
         }
-        for (OfflinePlayer op : Bukkit.getOfflinePlayers()) {
-            if (op.getName() != null && op.getName().equalsIgnoreCase(name)) {
-                return op.getUniqueId();
+        // Eski surumden kalan kayitlarda kurbanin adi yazmaz
+        for (Map.Entry<UUID, List<DeathRecord>> e : deathStorage.entrySet()) {
+            for (DeathRecord r : e.getValue()) {
+                if (r.victimName == null) {
+                    OfflinePlayer op = Bukkit.getOfflinePlayer(e.getKey());
+                    if (name.equalsIgnoreCase(op.getName())) {
+                        return e.getKey();
+                    }
+                    break;
+                }
             }
         }
         return null;

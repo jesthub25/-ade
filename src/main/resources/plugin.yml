@@ -10,6 +10,7 @@ description: Hilecilere olen oyuncularin haklarini koruyan olum listesi ve iade 
 # Kurulu olmayanlar sessizce atlanir (hata vermez).
 softdepend:
   # Ban eklentileri
+  - RoseAC
   - LiteBans
   - AdvancedBan
   - BanManager

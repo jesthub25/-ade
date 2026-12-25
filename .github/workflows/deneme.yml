@@ -1,0 +1,52 @@
+name: Gecici deneme
+on:
+  push:
+    branches: ['claude/roseac-deneme']
+permissions:
+  contents: read
+jobs:
+  derle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: jesthub25/RoseAC, path: roseac }
+      - uses: actions/setup-java@v4
+        with: { distribution: zulu, java-version: '21' }
+      - run: mvn -B -ntp -q clean package && ls -la target
+      - run: cd roseac && mvn -B -ntp -q clean package -DskipTests
+      - run: |
+          mkdir -p jar cikti && cp target/Iade-*.jar jar/ && cp roseac/target/RoseAC-*.jar jar/
+          mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile=cp.txt
+          javac --release 17 -encoding UTF-8 -cp "$(cat cp.txt):$(ls jar/*.jar | tr '\n' ':')" -d cikti e2e/src/deneme/*.java
+          cp e2e/plugin.yml cikti/ && (cd cikti && jar cf ../jar/Deneme.jar .)
+      - uses: actions/upload-artifact@v4
+        with: { name: jar, path: jar }
+  sunucu:
+    needs: derle
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    name: paper ${{ matrix.mc }} ${{ matrix.db }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mc: 1.20.1, java: 17, db: sqlite }
+          - { mc: 1.20.6, java: 21, db: sqlite, eski: 1 }
+          - { mc: 1.21.11, java: 21, db: sqlite }
+          - { mc: 1.21.11, java: 21, db: mysql }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: jesthub25/RoseAC, path: roseac }
+      - uses: actions/setup-java@v4
+        with: { distribution: zulu, java-version: '${{ matrix.java }}' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: actions/download-artifact@v4
+        with: { name: jar, path: jar }
+      - if: matrix.db == 'mysql'
+        run: sudo systemctl start mysql.service && mysql -uroot -proot -e 'CREATE DATABASE roseac'
+      - working-directory: e2e
+        env: { ESKI: '${{ matrix.eski }}' }
+        run: npm install --no-audit --no-fund --loglevel=error && node run.js ${{ matrix.mc }} ${{ matrix.db }}

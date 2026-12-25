@@ -21,13 +21,15 @@ import java.util.logging.Level;
 /**
  * Katmanli ban ve unban kontrolu:
  *  1) Sunucu ban listesi (ana thread): Vanilla ve EssentialsX (/ban, /tempban), CMI, cogu anti-cheat
- *  2) Kurulu ban eklentilerinin API'si: LiteBans, AdvancedBan, BanManager (arka plan thread'i)
+ *  2) RoseAC'nin ban veritabani ve kurulu ban eklentilerinin API'si: LiteBans, AdvancedBan, BanManager
+ *     (arka plan thread'i)
  *  3) Ban / unban komutlarini dinleme (BanListener) + dogrulama
  *  4) Giris engeli dinleme (LoginListener): LibertyBans, CMI, MaxBans... gibi API'si olmayan sistemler dahil
  *     herhangi bir ban eklentisinin KICK_BANNED sonucunu yakalar
- *  5) Periyodik tarama (sweep): anti-cheat'lerin gizli komutla verdigi banlari yakalar,
+ *  5) Takip edilen katil sunucudan atilinca kisa sure sonra kontrol (anti-cheat bani ani ani yakalanir)
+ *  6) Periyodik tarama (sweep): anti-cheat'lerin gizli komutla verdigi banlari yakalar,
  *     erken geri alinan banlari (unban) tespit eder
- *  6) Oyuncu /olumliste yazdiginda veya yetkili /iadever yazdiginda anlik kontrol
+ *  7) Oyuncu /olumliste yazdiginda veya yetkili /iadever yazdiginda anlik kontrol
  */
 public final class BanService {
 
@@ -42,17 +44,25 @@ public final class BanService {
 
     private static final int SWEEP_BATCH = 150;
     private static final long HOUR = 3600000L;
+    /** Onceki tarama bitmediyse yenisi baslatilmaz; sonucu hic gelmezse bu sureden sonra yine denenir. */
+    private static final long SWEEP_STUCK_MS = 300000L;
 
     private final Iade plugin;
     /** Ana thread'de sorgulananlar: Vanilla, EssentialsX. */
     private volatile List<BanProvider> mainProviders = Collections.emptyList();
-    /** Arka plan thread'inde sorgulananlar: LiteBans, AdvancedBan, BanManager. */
+    /** Arka plan thread'inde sorgulananlar: RoseAC, LiteBans, AdvancedBan, BanManager. */
     private volatile List<BanProvider> asyncProviders = Collections.emptyList();
     private int banSweepOffset;
     private int unbanSweepOffset;
+    /** Suren taramalarin baslangici (0 = yok). Yalnizca ana thread. */
+    private long banSweepStarted;
+    private long unbanSweepStarted;
+    /** Ayarlar her yenilendiginde veritabani baglantisi yeniden kurulmasin diye tek nesne. */
+    private final RoseAcProvider roseAc;
 
     public BanService(Iade plugin) {
         this.plugin = plugin;
+        this.roseAc = new RoseAcProvider(plugin);
         reload();
     }
 
@@ -67,6 +77,16 @@ public final class BanService {
             main.add(new EssentialsBanProvider());
         }
         List<BanProvider> async = new ArrayList<BanProvider>();
+        if (s.banRoseAc) {
+            async.add(roseAc);
+        } else {
+            plugin.runBan(new Runnable() {
+                @Override
+                public void run() {
+                    roseAc.close();
+                }
+            });
+        }
         if (s.banLiteBans) {
             async.add(new LiteBansProvider(plugin));
         }
@@ -78,6 +98,11 @@ public final class BanService {
         }
         mainProviders = Collections.unmodifiableList(main);
         asyncProviders = Collections.unmodifiableList(async);
+    }
+
+    /** Eklenti kapanirken cagrilir. */
+    public void close() {
+        roseAc.close();
     }
 
     /** Aktif ban sistemlerinin okunabilir listesi. */
@@ -121,20 +146,18 @@ public final class BanService {
         final Map<BanTarget, BanInfo> result = new LinkedHashMap<BanTarget, BanInfo>();
         final Set<BanTarget> uncertain = new HashSet<BanTarget>();
         final List<BanTarget> remaining = new ArrayList<BanTarget>();
-        List<BanProvider> mains = mainProviders;
+        // Vanilla ve EssentialsX ayni sunucu listesini okur: ilk acik olan yeter, liste iki kez taranmaz
+        BanProvider list = firstActive(mainProviders);
 
         for (BanTarget t : targets) {
             BanInfo info = null;
             boolean unknown = false;
-            for (BanProvider p : mains) {
+            if (list != null) {
                 try {
-                    info = p.query(t);
-                    if (info != null) {
-                        break;
-                    }
+                    info = list.query(t);
                 } catch (Throwable ex) {
                     unknown = true;
-                    plugin.getLogger().log(Level.FINE, p.getName() + " ban sorgusu belirsiz", ex);
+                    plugin.getLogger().log(Level.FINE, list.getName() + " ban sorgusu belirsiz", ex);
                 }
             }
             if (info != null) {
@@ -156,27 +179,11 @@ public final class BanService {
         plugin.runBan(new Runnable() {
             @Override
             public void run() {
-                for (BanTarget t : remaining) {
-                    BanInfo found = null;
-                    boolean unknown = false;
-                    for (BanProvider p : async) {
-                        try {
-                            BanInfo info = p.query(t);
-                            if (info != null) {
-                                found = info;
-                                break;
-                            }
-                        } catch (Throwable ex) {
-                            unknown = true;
-                            plugin.getLogger().log(Level.FINE, p.getName() + " ban sorgusu belirsiz", ex);
-                        }
+                for (BanProvider p : async) {
+                    if (remaining.isEmpty()) {
+                        break;
                     }
-                    if (found != null) {
-                        result.put(t, found);
-                        uncertain.remove(t);
-                    } else if (unknown) {
-                        uncertain.add(t);
-                    }
+                    ask(p, remaining, result, uncertain);
                 }
                 plugin.runMain(new Runnable() {
                     @Override
@@ -186,6 +193,48 @@ public final class BanService {
                 });
             }
         });
+    }
+
+    /** Bir sistemi kalan hedefler icin sorgular; banli bulunanlar "remaining" listesinden cikar. Arka plan thread'i. */
+    private void ask(BanProvider p, List<BanTarget> remaining, Map<BanTarget, BanInfo> result, Set<BanTarget> uncertain) {
+        Map<BanTarget, BanInfo> found = new LinkedHashMap<BanTarget, BanInfo>();
+        if (p instanceof BatchBanProvider) {
+            boolean sure = false;
+            try {
+                sure = ((BatchBanProvider) p).queryAll(remaining, found);
+            } catch (Throwable ex) {
+                plugin.getLogger().log(Level.FINE, p.getName() + " ban sorgusu belirsiz", ex);
+            }
+            if (!sure) {
+                uncertain.addAll(remaining);
+            }
+        } else {
+            for (BanTarget t : remaining) {
+                try {
+                    BanInfo info = p.query(t);
+                    if (info != null) {
+                        found.put(t, info);
+                    }
+                } catch (Throwable ex) {
+                    uncertain.add(t);
+                    plugin.getLogger().log(Level.FINE, p.getName() + " ban sorgusu belirsiz", ex);
+                }
+            }
+        }
+        if (!found.isEmpty()) {
+            result.putAll(found);
+            uncertain.removeAll(found.keySet());
+            remaining.removeAll(found.keySet());
+        }
+    }
+
+    private static BanProvider firstActive(List<BanProvider> providers) {
+        for (BanProvider p : providers) {
+            if (p.isActive()) {
+                return p;
+            }
+        }
+        return null;
     }
 
     private void finish(Callback cb, Map<BanTarget, BanInfo> result, Set<BanTarget> uncertain) {
@@ -202,23 +251,26 @@ public final class BanService {
 
     /**
      * Yetkili bir ban komutu calistirdiktan sonra (2 sn sonra) sonucu dogrular ve kayitlari isaretler.
+     * trusted: ban sistemi dogrulayamazsa komuta guvenilsin mi (yazanin ban yetkisi var).
      * executor: komutu yazan (konsol dahil); temp/durationToken: gecici ban ve komuttaki sure yazisi.
      */
     public void onBanCommand(final String targetName, final String cmdReason, final String owner,
-                             final String executor, final boolean temp, final String durationToken) {
+                             final String executor, final boolean temp, final String durationToken,
+                             final boolean trusted) {
         long ms = temp ? DurationParser.parseMillis(durationToken) : 0L;
         final long cmdExpiry = temp ? (ms > 0 ? System.currentTimeMillis() + ms : -1L) : 0L;
         final String durationText = temp && durationToken != null ? durationToken : "";
         later(new Runnable() {
             @Override
             public void run() {
-                verifyBanCommand(targetName, cmdReason, owner, executor, cmdExpiry, durationText);
+                verifyBanCommand(targetName, cmdReason, owner, executor, cmdExpiry, durationText, trusted);
             }
         });
     }
 
     private void verifyBanCommand(String targetName, final String cmdReason, final String owner,
-                                  final String executor, final long cmdExpiry, final String durationText) {
+                                  final String executor, final long cmdExpiry, final String durationText,
+                                  final boolean trusted) {
         List<DeathRecord> related = plugin.findUnbanned(null, targetName);
         if (related.isEmpty()) {
             return;
@@ -232,7 +284,7 @@ public final class BanService {
                     // API sonucunda olmayan alanlar (sebep, banlayan, sure) komuttan tamamlanir.
                     plugin.markBanned(target.name, target.uuid,
                             info.withFallback(cmdReason, executor, cmdExpiry, durationText));
-                } else if (plugin.getSettings().komutGuveni && !isVerifiable(owner)) {
+                } else if (trusted && plugin.getSettings().komutGuveni && !isVerifiable(owner)) {
                     // API ile dogrulanamayan sistem (ornegin LibertyBans): yetkilinin komutuna guvenilir.
                     plugin.markBanned(target.name, target.uuid,
                             new BanInfo(cmdReason, DeathRecord.KAYNAK_KOMUT, executor, cmdExpiry, durationText));
@@ -243,19 +295,19 @@ public final class BanService {
     }
 
     /** Yetkili bir unban komutu calistirdiktan sonra (2 sn sonra) durumu dogrular, isareti kaldirir. */
-    public void onUnbanCommand(final String targetName, final String owner) {
+    public void onUnbanCommand(final String targetName, final String owner, final boolean trusted) {
         if (!plugin.getSettings().unbanIsaretiKaldir) {
             return;
         }
         later(new Runnable() {
             @Override
             public void run() {
-                verifyUnbanCommand(targetName, owner);
+                verifyUnbanCommand(targetName, owner, trusted);
             }
         });
     }
 
-    private void verifyUnbanCommand(final String targetName, final String owner) {
+    private void verifyUnbanCommand(final String targetName, final String owner, final boolean trusted) {
         List<DeathRecord> pending = plugin.findPendingBanned(null, targetName);
         if (pending.isEmpty()) {
             return;
@@ -272,9 +324,39 @@ public final class BanService {
                     if (!uncertain.contains(target)) {
                         plugin.markUnbanned(target.name, target.uuid, false);
                     }
-                } else if (plugin.getSettings().komutGuveni) {
+                } else if (trusted && plugin.getSettings().komutGuveni) {
                     plugin.markUnbanned(target.name, target.uuid, false);
                 }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Atilma
+    // ------------------------------------------------------------------------------------
+
+    /**
+     * Takip edilen bir katil sunucudan atildi (ana thread). Anti-cheat'lerin verdigi ban komut olayi uretmez;
+     * oyuncu hemen ardindan atildigi icin taramayi beklemeden 2 saniye sonra bakilir.
+     */
+    public void onKicked(UUID uuid, String name) {
+        final List<DeathRecord> related = plugin.findUnbanned(uuid, name);
+        if (related.isEmpty()) {
+            return;
+        }
+        final BanTarget target = new BanTarget(uuid, related.get(0).killerName);
+        later(new Runnable() {
+            @Override
+            public void run() {
+                checkAsync(Collections.singletonList(target), new Callback() {
+                    @Override
+                    public void done(Map<BanTarget, BanInfo> banned, Set<BanTarget> uncertain) {
+                        BanInfo info = banned.get(target);
+                        if (info != null) {
+                            plugin.markBanned(target.name, target.uuid, info);
+                        }
+                    }
+                });
             }
         });
     }
@@ -285,9 +367,9 @@ public final class BanService {
 
     /**
      * Takip edilen bir katil sunucuya girerken "banli" sonucu aldi (herhangi bir ban eklentisi).
-     * Her thread'den cagrilabilir.
+     * Her thread'den cagrilabilir. ip: baglandigi adres (kaydedilmez), bilinmiyorsa null.
      */
-    public void onLoginBanned(final UUID uuid, final String name) {
+    public void onLoginBanned(final UUID uuid, final String name, final String ip) {
         if (name == null) {
             return;
         }
@@ -307,8 +389,42 @@ public final class BanService {
                 if (info != null) {
                     plugin.markBanned(target.name, target.uuid, info);
                 } else {
-                    plugin.markBanned(target.name, target.uuid, new BanInfo(null, DeathRecord.KAYNAK_GIRIS));
+                    judgeDoor(target, ip);
                 }
+            }
+        });
+    }
+
+    /**
+     * Hicbir sistemde adina ban yok ama kapidan cevrildi. RoseAC aciksa nedeni adresten anlasilir: adresin kendisi
+     * yasakliysa ban sayilir; ayni adresteki BASKA bir oyuncu yasakliysa (yan hesap engeli) bu oyuncu banli degildir.
+     */
+    private void judgeDoor(final BanTarget target, final String ip) {
+        if (!plugin.getSettings().banRoseAc || !roseAc.isActive()) {
+            plugin.markBanned(target.name, target.uuid, new BanInfo(null, DeathRecord.KAYNAK_GIRIS));
+            return;
+        }
+        plugin.runBan(new Runnable() {
+            @Override
+            public void run() {
+                RoseAcProvider.Door door = null;
+                try {
+                    door = roseAc.door(ip);
+                } catch (Exception ex) {
+                    plugin.getLogger().log(Level.FINE, "RoseAC adres sorgusu belirsiz", ex);
+                }
+                if (door != null && door.address == null && door.neighbour) {
+                    return;
+                }
+                BanInfo a = door == null ? null : door.address;
+                final BanInfo info = a == null ? new BanInfo(null, DeathRecord.KAYNAK_GIRIS)
+                        : new BanInfo(a.reason, DeathRecord.KAYNAK_GIRIS, a.banner, a.expiry);
+                plugin.runMain(new Runnable() {
+                    @Override
+                    public void run() {
+                        plugin.markBanned(target.name, target.uuid, info);
+                    }
+                });
             }
         });
     }
@@ -326,6 +442,10 @@ public final class BanService {
     }
 
     private void sweepBans() {
+        long now = System.currentTimeMillis();
+        if (now - banSweepStarted < SWEEP_STUCK_MS) {
+            return;
+        }
         Map<String, BanTarget> unique = new LinkedHashMap<String, BanTarget>();
         for (List<DeathRecord> list : plugin.getDeathStorage().values()) {
             for (DeathRecord r : list) {
@@ -338,9 +458,11 @@ public final class BanService {
         if (batch.isEmpty()) {
             return;
         }
+        banSweepStarted = now;
         checkAsync(batch, new Callback() {
             @Override
             public void done(Map<BanTarget, BanInfo> banned, Set<BanTarget> uncertain) {
+                banSweepStarted = 0L;
                 for (Map.Entry<BanTarget, BanInfo> e : banned.entrySet()) {
                     BanTarget t = e.getKey();
                     plugin.markBanned(t.name, t.uuid, e.getValue());
@@ -356,13 +478,14 @@ public final class BanService {
     private void sweepUnbans() {
         Settings s = plugin.getSettings();
         long now = System.currentTimeMillis();
+        if (now - unbanSweepStarted < SWEEP_STUCK_MS) {
+            return;
+        }
         long window = s.unbanPenceresiSaat * HOUR;
         Map<String, BanTarget> unique = new LinkedHashMap<String, BanTarget>();
         for (List<DeathRecord> list : plugin.getDeathStorage().values()) {
             for (DeathRecord r : list) {
-                if (r.banned && r.isStatus(DeathRecord.BEKLENIYOR) && r.isApiSourced()
-                        && r.banTimestamp > 0 && now - r.banTimestamp <= window
-                        && !plugin.isExpired(r) && isSourceActive(r.banSource)) {
+                if (canLift(r, now) && r.banTimestamp > 0 && now - r.banTimestamp <= window && !plugin.isExpired(r)) {
                     collect(unique, r);
                 }
             }
@@ -371,9 +494,11 @@ public final class BanService {
         if (batch.isEmpty()) {
             return;
         }
+        unbanSweepStarted = now;
         checkAsync(batch, new Callback() {
             @Override
             public void done(Map<BanTarget, BanInfo> banned, Set<BanTarget> uncertain) {
+                unbanSweepStarted = 0L;
                 for (BanTarget t : batch) {
                     if (!banned.containsKey(t) && !uncertain.contains(t)) {
                         plugin.markUnbanned(t.name, t.uuid, true);
@@ -381,6 +506,15 @@ public final class BanService {
                 }
             }
         });
+    }
+
+    /**
+     * Isareti, ban kaldirildiysa geri alinabilecek kayit mi? Suresi kendiliginden dolan gecici ban "kaldirilmis"
+     * sayilmaz: oyuncu cezasini cekmistir, kurbanin iade hakki durur.
+     */
+    private boolean canLift(DeathRecord r, long now) {
+        return r.banned && r.isStatus(DeathRecord.BEKLENIYOR) && r.isApiSourced() && !r.banRanOut(now)
+                && isSourceActive(r.banSource);
     }
 
     // ------------------------------------------------------------------------------------
@@ -396,6 +530,7 @@ public final class BanService {
     public void refreshAll(final Runnable after) {
         Map<String, BanTarget> unique = new LinkedHashMap<String, BanTarget>();
         Set<String> unbanKeys = new HashSet<String>();
+        long now = System.currentTimeMillis();
         for (List<DeathRecord> list : plugin.getDeathStorage().values()) {
             for (DeathRecord r : list) {
                 if (plugin.isExpired(r)) {
@@ -403,7 +538,7 @@ public final class BanService {
                 }
                 if (!r.banned) {
                     collect(unique, r);
-                } else if (r.isStatus(DeathRecord.BEKLENIYOR) && r.isApiSourced() && isSourceActive(r.banSource)) {
+                } else if (canLift(r, now)) {
                     collect(unique, r);
                     unbanKeys.add(r.killerName.toLowerCase(Locale.ROOT));
                 }
@@ -416,7 +551,7 @@ public final class BanService {
     public void recheck(final BanTarget target, final Runnable after) {
         Set<String> unbanKeys = new HashSet<String>();
         for (DeathRecord r : plugin.findPendingBanned(target.uuid, target.name)) {
-            if (r.isApiSourced() && isSourceActive(r.banSource)) {
+            if (canLift(r, System.currentTimeMillis())) {
                 unbanKeys.add(target.key());
             }
         }
@@ -544,12 +679,5 @@ public final class BanService {
             }
         }
         return new BanTarget(uuid, records.get(0).killerName);
-    }
-
-    private static String firstNonBlank(String a, String b) {
-        if (a != null && !a.trim().isEmpty()) {
-            return a;
-        }
-        return b;
     }
 }

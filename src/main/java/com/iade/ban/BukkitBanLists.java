@@ -36,18 +36,19 @@ final class BukkitBanLists {
                     BanEntry entry = list.getBanEntry(t.name);
                     checked = true;
                     if (entry != null) {
-                        banned = true;
-                        reason = entry.getReason();
-                        try {
-                            banner = entry.getSource();
-                        } catch (Throwable ignored) {
-                            // banlayan okunamazsa bos kalir
-                        }
                         try {
                             Date exp = entry.getExpiration();
                             expiry = exp == null ? 0L : exp.getTime();
                         } catch (Throwable ignored) {
                             // sure okunamazsa bilinmiyor kalir
+                        }
+                        // Suresi dolmus ama listeden henuz silinmemis kayit ban degildir
+                        banned = expiry <= 0L || expiry > System.currentTimeMillis();
+                        reason = entry.getReason();
+                        try {
+                            banner = entry.getSource();
+                        } catch (Throwable ignored) {
+                            // banlayan okunamazsa bos kalir
                         }
                     }
                 }

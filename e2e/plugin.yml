@@ -1,0 +1,7 @@
+name: IadeDeneme
+version: 1
+main: deneme.Deneme
+api-version: '1.20'
+depend: [Iade, RoseAC]
+commands:
+  deneme: {}

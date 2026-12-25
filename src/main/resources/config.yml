@@ -67,17 +67,21 @@ temizlik-araligi-dakika: 5
 # Ban sistemi entegrasyonu
 # ------------------------------------------------------------
 # Eklenti, katilin banlanıp banlanmadığını birden fazla katmanla kontrol eder:
-#   1) Kurulu ban sisteminin kendi API'si: Vanilla, EssentialsX, LiteBans, AdvancedBan, BanManager
+#   1) Kurulu ban sisteminin kendisi: Vanilla, EssentialsX, RoseAC (ban veritabanı), LiteBans, AdvancedBan, BanManager
 #   2) Ban ve unban komutlarını dinleme (komutun varlığı ve kullananın yetkisi doğrulanır)
 #   3) Giriş dinleme: takip edilen katil sunucuya girerken "banlı" sonucu alırsa (LibertyBans, CMI,
 #      MaxBans... gibi API'si olmayan HERHANGİ bir ban eklentisi dahil) otomatik işaretlenir
 #   4) Arka planda periyodik tarama (anti-cheat eklentilerinin gizli komutla verdiği banları yakalar)
-#   5) /olumliste, /iadelerim, /iadever ve /olumliste liste açılırken anlık kontrol
+#   5) Takip edilen katil sunucudan atılınca 2 saniye sonra kontrol (anti-cheat banı hemen yakalanır)
+#   6) /olumliste, /iadelerim, /iadever ve /olumliste liste açılırken anlık kontrol
 # Kurulu olmayan ban eklentileri otomatik atlanır; hata vermez.
 # Hiçbir şekilde otomatik yakalanamayan bir sistem için: /olumlistebanla <oyuncu> [sebep]
 ban-sistemi:
   vanilla: true        # Vanilla / Bukkit ban listesi (CMI ve çoğu anti-cheat dahil)
   essentialsx: true    # EssentialsX (/ban, /tempban, /banip). Kurulu değilse otomatik atlanır
+  # RoseAC'nin kendi ban veritabanı (plugins/RoseAC/yasaklar.db ya da RoseAC'nin MySQL'i). Yalnızca okunur;
+  # adres ve şifre RoseAC'den alınır, buraya bir şey yazmanız gerekmez. Kurulu değilse otomatik atlanır
+  roseac: true
   litebans: true       # LiteBans
   advancedban: true    # AdvancedBan
   banmanager: true     # BanManager
@@ -121,6 +125,9 @@ ban-sistemi:
     - "sban"
     - "punish"
     - "gban"
+    - "yasakla"
+    - "roseac ban"
+    - "rac ban"
     - "cmi ban"
     - "cmi tempban"
   unban-komutlari:
@@ -129,6 +136,8 @@ ban-sistemi:
     - "unbanip"
     - "pardonip"
     - "pardon-ip"
+    - "roseac af"
+    - "rac af"
     - "cmi unban"
 
 # ------------------------------------------------------------
