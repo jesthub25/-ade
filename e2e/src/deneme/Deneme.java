@@ -175,7 +175,7 @@ public final class Deneme extends JavaPlugin implements Listener {
         fake("Kardes", UUID.nameUUIDFromBytes("kardes".getBytes()));
         fake("IpKatil", UUID.nameUUIDFromBytes("ipkatil".getBytes()));
         place(ban(UUID.randomUUID().toString(), "Abi", "85.104.12.7", "Hile", "Yetkili", "Oyun", 0));
-        place(ban(Ban.ADDRESS, "", "85.104.12.8", "IP sebebi", "Yetkili", "Oyun", 0));
+        place(ban("ip", "", "85.104.12.8", "IP sebebi", "Yetkili", "Oyun", 0));
         Thread.sleep(1000);
         ok(login("Kardes", "85.104.12.7") == AsyncPlayerPreLoginEvent.Result.KICK_BANNED, "RoseAC yan hesabi cevirdi");
         ok(login("IpKatil", "85.104.12.8") == AsyncPlayerPreLoginEvent.Result.KICK_BANNED, "RoseAC yasakli adresi cevirdi");
